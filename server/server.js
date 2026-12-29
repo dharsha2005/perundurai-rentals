@@ -7,14 +7,13 @@ const { sendEmail } = require('./utils/emailService');
 const dotenv = require('dotenv');
 const Razorpay = require('razorpay');
 
+dotenv.config();
 // Initialize Razorpay
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID,
   key_secret: process.env.RAZORPAY_KEY_SECRET,
 });
 
-// Load environment variables
-dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -63,8 +62,10 @@ app.use(cors({
 app.use(express.json());
 
 // MongoDB Connection
-const MONGODB_URI = process.env.MONGODB_URI ||
-  'mongodb+srv://onlytamilan6_db_user:08-Aug-05@cluster0.irjjr71.mongodb.net/perundurai_rentals?retryWrites=true&w=majority&appName=Cluster0';
+const MONGODB_URI = process.env.MONGODB_URI;
+if (!MONGODB_URI || !process.env.JWT_SECRET) {
+  throw new Error('Set MONGODB_URI and JWT_SECRET before starting the server.');
+}
 
 // Connection options for Mongoose v7
 const connectionOptions = {
@@ -164,6 +165,7 @@ const User = mongoose.model('User', userSchema);
 
 // Property Schema
 const propertySchema = new mongoose.Schema({
+  reservationVersion: { type: Number, default: 0 },
   title: { type: String, required: true },
   description: { type: String, required: true },
   price: { type: Number, required: true },
@@ -190,6 +192,7 @@ const Property = mongoose.model('Property', propertySchema);
 
 // Booking Schema
 const bookingSchema = new mongoose.Schema({
+  holdUntil: Date,
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   propertyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Property', required: true },
   checkIn: { type: Date, required: true },
@@ -227,7 +230,7 @@ const verifyToken = (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret');
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
     req.user = decoded;
     next();
   } catch (error) {
@@ -298,7 +301,7 @@ app.post('/api/auth/register', async (req, res) => {
     // Generate JWT token
     const token = jwt.sign(
       { userId: user._id, email: user.email },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );
 
@@ -332,7 +335,7 @@ app.post('/api/auth/login', async (req, res) => {
     // Generate JWT token
     const token = jwt.sign(
       { userId: user._id, email: user.email },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );
 
@@ -460,7 +463,9 @@ app.get('/api/cart', verifyToken, async (req, res) => {
 // Add item to cart
 app.post('/api/cart/add', verifyToken, async (req, res) => {
   try {
-    const { propertyId, checkIn, checkOut, totalPrice } = req.body;
+    const { propertyId, checkIn, checkOut } = req.body;
+    const property = await Property.findById(propertyId);
+    const { totalPrice } = require('./lease').annualLease({ checkIn, checkOut }, property);
 
     let cart = await Cart.findOne({ userId: req.user.userId });
     if (!cart) {
@@ -484,6 +489,7 @@ app.post('/api/cart/add', verifyToken, async (req, res) => {
     await cart.populate('items.propertyId');
     res.json(cart);
   } catch (error) {
+    if (error.publicStatus) return res.status(error.publicStatus).json({ message: error.message });
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
@@ -510,56 +516,13 @@ app.delete('/api/cart/remove/:propertyId', verifyToken, async (req, res) => {
 
 // BOOKING ROUTES
 
-// Create booking from cart
-app.post('/api/bookings/from-cart', verifyToken, async (req, res) => {
-  try {
-    const cart = await Cart.findOne({ userId: req.user.userId });
-    if (!cart || cart.items.length === 0) {
-      return res.status(400).json({ message: 'Cart is empty' });
-    }
-
-    // Create bookings for all cart items
-    const bookings = [];
-    for (const item of cart.items) {
-      const booking = new Booking({
-        userId: req.user.userId,
-        propertyId: item.propertyId,
-        checkIn: item.checkIn,
-        checkOut: item.checkOut,
-        totalPrice: item.totalPrice,
-        paymentStatus: 'paid' // Assuming payment is processed
-      });
-      await booking.save();
-      bookings.push(booking);
-
-      // Mark property as sold/unavailable after successful booking
-      await Property.findByIdAndUpdate(
-        item.propertyId,
-        {
-          $set: {
-            sold: true,
-            available: false,
-            soldTo: req.user.userId,
-            soldAt: new Date()
-          }
-        }
-      );
-    }
-
-    // Clear cart
-    cart.items = [];
-    await cart.save();
-
-    res.json({ message: 'Bookings created successfully', bookings });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
+// Checkout and paid receipts
+require('./checkout')({ app, verifyToken, mongoose, Property, Booking, Cart, razorpay });
 
 // Get user's bookings
 app.get('/api/bookings', verifyToken, async (req, res) => {
   try {
-    const bookings = await Booking.find({ userId: req.user.userId }).populate('propertyId');
+    const bookings = await Booking.find({ userId: req.user.userId, paymentStatus: 'paid' }).populate('propertyId');
     res.json(bookings);
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -567,111 +530,6 @@ app.get('/api/bookings', verifyToken, async (req, res) => {
 });
 
 // RAZORPAY ROUTES
-
-// Create Razorpay Order
-app.post('/api/payment/create-order', verifyToken, async (req, res) => {
-  try {
-    const { amount, currency = 'INR', receipt } = req.body;
-    
-    if (!amount || amount < 1) {
-      return res.status(400).json({
-        success: false,
-        message: 'Amount is required and must be greater than 0'
-      });
-    }
-
-    const options = {
-      amount: Math.round(amount), // amount in the smallest currency unit (paise for INR)
-      currency,
-      receipt: receipt || `order_${Date.now()}`,
-      payment_capture: 1 // auto capture payment
-    };
-
-    const order = await razorpay.orders.create(options);
-    
-    res.json({
-      success: true,
-      order
-    });
-  } catch (error) {
-    console.error('Razorpay order creation error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to create order',
-      error: error.message
-    });
-  }
-});
-
-// Verify Payment
-app.post('/api/payment/verify', verifyToken, async (req, res) => {
-  try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, propertyId } = req.body;
-    
-    if (!propertyId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Property ID is required'
-      });
-    }
-    
-    // Skip signature verification for test payments
-    const isTestPayment = razorpay_payment_id && razorpay_payment_id.startsWith('test_payment_');
-    
-    if (isTestPayment) {
-      console.log('Processing test payment:', razorpay_payment_id);
-    } else {
-      // Verify the payment signature for real payments
-      const crypto = require('crypto');
-      const hmac = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET);
-      hmac.update(razorpay_order_id + '|' + razorpay_payment_id);
-      const generated_signature = hmac.digest('hex');
-      
-      if (generated_signature !== razorpay_signature) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid payment signature'
-        });
-      }
-    }
-    // Update property status to sold
-    const updatedProperty = await Property.findByIdAndUpdate(
-      propertyId,
-      {
-        $set: {
-          sold: true,
-          available: false,
-          soldTo: req.userId,
-          soldAt: new Date()
-        }
-      },
-      { new: true }
-    );
-
-    if (!updatedProperty) {
-      return res.status(404).json({
-        success: false,
-        message: 'Property not found'
-      });
-    }
-
-    console.log('Property marked as sold:', updatedProperty._id);
-    
-    res.json({
-      success: true,
-      paymentId: razorpay_payment_id,
-      property: updatedProperty,
-      message: isTestPayment ? 'Test payment processed successfully' : 'Payment verified and property marked as sold'
-    });
-  } catch (error) {
-    console.error('Payment verification error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error verifying payment',
-      error: error.message
-    });
-  }
-});
 
 // Initialize sample data
 app.post('/api/init-sample-data', async (req, res) => {
