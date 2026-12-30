@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import API_BASE_URL from '../config/api';
 
 export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId }) {
   const [loading, setLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
 
   // Load Razorpay script
@@ -74,12 +75,11 @@ export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId
           booking: 'Property booking payment'
         },
         handler: async function (response) {
-          if (!response.razorpay_payment_id) {
-            setMessage({ type: 'error', text: 'Payment ID not received' });
-            return;
-          }
-
+          setSubmitted(true);
           try {
+            if (!response?.razorpay_payment_id) {
+              throw new Error('Payment ID not received');
+            }
             setMessage({ type: 'info', text: 'Verifying your payment...' });
             
             // Verify payment on backend
@@ -99,31 +99,19 @@ export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId
 
             const verifyData = await verifyResponse.json();
 
-            if (!verifyResponse.ok) {
-              console.error('Verification failed:', verifyData);
-              throw new Error(verifyData.message || 'Payment verification failed');
+            if (!verifyResponse.ok || !verifyData.success || !verifyData.paymentId) {
+              throw new Error('Payment could not be verified');
             }
-
-            if (verifyData.success) {
-              setMessage({ 
-                type: 'success', 
-                text: 'Payment successful! Your booking is confirmed.'
-              });
-              onSuccess && onSuccess(verifyData.paymentId);
-            } else {
-              throw new Error(verifyData.message || 'Payment verification failed');
-            }
-          } catch (error) {
-            console.error('Payment processing error:', error);
-            setMessage({ 
-              type: 'error', 
-              text: error.message || 'Error processing payment. Please contact support.' 
+            setMessage({ type: 'success', text: 'Payment verified. Check your booking status before paying again.' });
+            await onSuccess?.(verifyData.paymentId);
+          } catch {
+            setMessage({
+              type: 'error',
+              text: 'We could not confirm checkout. Check your bookings and bank statement before paying again. If charged, contact support with order ' + orderData.order.id + '.'
             });
-            
-            // Close the payment modal on error
-            onClose && onClose();
+          } finally {
+            setLoading(false);
           }
-          setLoading(false);
         },
         prefill: {
           name: localStorage.getItem('userName') || 'Customer',
@@ -170,7 +158,7 @@ export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId
       </div>
 
       {message.text && (
-        <div className={`mb-4 p-3 rounded-lg text-sm ${
+        <div role="status" className={`mb-4 p-3 rounded-lg text-sm ${
           message.type === 'success' ? 'bg-green-100 text-green-700' :
           message.type === 'error' ? 'bg-red-100 text-red-700' :
           'bg-blue-100 text-blue-700'
@@ -181,7 +169,7 @@ export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId
 
       <button
         onClick={handlePayment}
-        disabled={loading || !amount}
+        disabled={loading || submitted || !amount}
         className="w-full bg-blue-600 text-white py-3 rounded-lg font-medium hover:bg-blue-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center"
       >
         {loading ? (
@@ -193,7 +181,7 @@ export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId
             Processing...
           </>
         ) : (
-          `Pay ₹${amount?.toLocaleString() || '0'}`
+          submitted ? 'Payment submitted' : `Pay ₹${amount?.toLocaleString() || '0'}`
         )}
       </button>
 
@@ -208,3 +196,4 @@ export default function RazorpayPayment({ amount, onSuccess, onClose, propertyId
     </div>
   );
 }
+
