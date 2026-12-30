@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Routes, Route, Navigate, useParams, Link } from "react-router-dom";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import Header from "./components/Header";
 import HomePage from "./pages/HomePage";
 import AuthPage from "./pages/AuthPage";
@@ -10,28 +10,6 @@ import AddPropertyPage from "./pages/AddPropertyPage";
 import { useAuth } from "./context/AuthContext";
 import API_BASE_URL from "./config/api";
 
-function ListingRoute({ properties, status, retry, fetchCart }) {
-  const { id } = useParams();
-  const listing = properties.find((item) => item._id === id);
-  if (listing)
-    return (
-      <PropertyDetails key={id} property={listing} fetchCart={fetchCart} />
-    );
-  if (status === "loading") return <p role="status">Loading home…</p>;
-  if (status === "error")
-    return (
-      <button className="rental-retry" onClick={retry}>
-        Retry loading this home
-      </button>
-    );
-  return (
-    <section>
-      <h2>This listing is unavailable.</h2>
-      <Link to="/">Browse homes</Link>
-    </section>
-  );
-}
-
 function App() {
   const [properties, setProperties] = useState([]);
   const [status, setStatus] = useState("loading");
@@ -39,9 +17,12 @@ function App() {
   const [bookings, setBookings] = useState([]);
   const { user } = useAuth();
 
-  // Initialize app
+  const { pathname } = useLocation();
   useEffect(() => {
-    fetchProperties();
+    if (pathname === "/") fetchProperties();
+  }, [pathname]);
+
+  useEffect(() => {
     if (user) {
       fetchCart();
       fetchBookings();
@@ -53,6 +34,7 @@ function App() {
     try {
       const response = await fetch(
         `${API_BASE_URL}/properties/near-perundurai?includeSold=true`,
+        { signal: AbortSignal.timeout(90000) },
       );
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
@@ -118,14 +100,7 @@ function App() {
           />
           <Route
             path="/property/:id"
-            element={
-              <ListingRoute
-                properties={properties}
-                status={status}
-                retry={fetchProperties}
-                fetchCart={fetchCart}
-              />
-            }
+            element={<PropertyDetails key={pathname} fetchCart={fetchCart} />}
           />
           <Route
             path="/cart"

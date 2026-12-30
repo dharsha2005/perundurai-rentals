@@ -236,17 +236,27 @@ const HomePage = ({ properties, status, retry }) => {
             people and places you know.
           </p>
           <button
+            disabled={status === "loading"}
             onClick={() => {
+              if (status === "error") {
+                retry();
+                return;
+              }
               setShowSoldProperties(false);
               document.getElementById("filters")?.scrollIntoView();
             }}
           >
-            Browse available homes <ArrowRight size={18} />
+            {status === "loading" ? "Loading homes…" : "Browse available homes"}{" "}
+            <ArrowRight size={18} />
           </button>
         </div>
         <img src="/home.svg" alt="" />
       </section>
-      {status === "loading" && <p role="status">Loading local listings…</p>}
+      {status === "loading" && (
+        <p role="status">
+          Loading local listings… The first visit may take a minute.
+        </p>
+      )}
       {status === "error" && (
         <div role="alert">
           We couldn’t load the listings.{" "}
@@ -293,7 +303,7 @@ const HomePage = ({ properties, status, retry }) => {
                     onChange={(e) =>
                       handleFilterChange("search", e.target.value)
                     }
-                    placeholder="Keywords, location, owner..."
+                    placeholder="Name, location or description"
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
